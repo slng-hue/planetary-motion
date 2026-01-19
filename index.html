@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Orbital Dynamics Simulator</title>
+    <!-- Tailwind CSS for UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js from CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; color: white; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        
+        /* Custom UI Scrollbar */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: rgba(0,0,0,0.3); }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.4); }
+
+        .control-group { margin-bottom: 1rem; }
+        .slider-label { display: flex; justify-content: space-between; font-size: 0.85rem; color: #a0aec0; margin-bottom: 0.25rem; }
+        input[type="range"] {
+            -webkit-appearance: none; width: 100%; height: 6px; background: #4a5568; border-radius: 3px; outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none; width: 16px; height: 16px; background: #63b3ed; border-radius: 50%; cursor: pointer; transition: background .15s ease-in-out;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover { background: #4299e1; }
+    </style>
+</head>
+<body>
+
+    <!-- UI Overlay -->
+    <div class="absolute top-4 left-4 w-80 bg-gray-900 bg-opacity-90 backdrop-blur-sm rounded-lg border border-gray-700 p-5 shadow-2xl select-none z-10">
+        <h1 class="text-xl font-bold text-white mb-1">Orbital Simulator</h1>
+        <p class="text-xs text-gray-400 mb-4">Drag to rotate • Scroll to zoom</p>
+
+        <div class="control-group">
+            <div class="slider-label"><span>Initial Speed</span> <span id="val-speed">7.0</span></div>
+            <input type="range" id="input-speed" min="0" max="15" step="0.1" value="7.1">
+        </div>
+
+        <div class="control-group">
+            <div class="slider-label"><span>Launch Angle (Direction)</span> <span id="val-angle">90°</span></div>
+            <input type="range" id="input-angle" min="0" max="180" step="1" value="90">
+        </div>
+
+        <div class="control-group">
+            <div class="slider-label"><span>Star Mass (Gravity)</span> <span id="val-mass">1000</span></div>
+            <input type="range" id="input-mass" min="100" max="2000" step="50" value="1000">
+        </div>
+
+        <div class="flex gap-2 mt-6">
+            <button id="btn-reset" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white font-semibold py-2 px-4 rounded transition">
+                Reset Orbit
+            </button>
+            <button id="btn-pause" class="flex-1 bg-gray-700 hover:bg-gray-600 text-white font-semibold py-2 px-4 rounded transition">
+                Pause
+            </button>
+        </div>
+
+        <div class="mt-4 pt-4 border-t border-gray-700">
+            <div class="flex justify-between text-xs text-gray-400">
+                <span>Distance:</span>
+                <span id="stat-dist" class="font-mono text-white">0.00</span>
+            </div>
+            <div class="flex justify-between text-xs text-gray-400 mt-1">
+                <span>Velocity:</span>
+                <span id="stat-vel" class="font-mono text-white">0.00</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Instructions Overlay (fades out) -->
+    <div id="instruction-overlay" class="absolute bottom-10 left-1/2 transform -translate-x-1/2 text-center pointer-events-none transition-opacity duration-1000">
+        <p class="text-white text-opacity-50 text-sm bg-black bg-opacity-50 px-4 py-2 rounded-full">
+            Left Click + Drag to Rotate Camera
+        </p>
+    </div>
+
+    <script>
+        // --- 1. CONFIGURATION & STATE ---
+        const config = {
+            G: 1, // Gravitational constant (simplified)
+            trailLength: 500,
+            defaultCamPos: { r: 60, theta: Math.PI / 4, phi: Math.PI / 3 }
+        };
+
+        const state = {
+            isRunning: true,
+            starMass: 1000,
+            planet: {
+                mass: 1,
+                pos: new THREE.Vector3(20, 0, 0),
+                vel: new THREE.Vector3(0, 0, 0)
+            },
+            trail: []
+        };
+
+        // UI Elements
+        const ui = {
+            speed: document.getElementById('input-speed'),
+            angle: document.getElementById('input-angle'),
+            mass: document.getElementById('input-mass'),
+            valSpeed: document.getElementById('val-speed'),
+            valAngle: document.getElementById('val-angle'),
+            valMass: document.getElementById('val-mass'),
+            statDist: document.getElementById('stat-dist'),
+            statVel: document.getElementById('stat-vel'),
+            btnReset: document.getElementById('btn-reset'),
+            btnPause: document.getElementById('btn-pause'),
+            instructions: document.getElementById('instruction-overlay')
+        };
+
+        // --- 2. THREE.JS SETUP ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050508);
+        scene.fog = new THREE.FogExp2(0x050508, 0.002);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // --- 3. OBJECTS ---
+        
+        // Star (Sun)
+        const starGeometry = new THREE.SphereGeometry(3, 32, 32);
+        const starMaterial = new THREE.MeshBasicMaterial({ color: 0xffdd44 }); // Emissive look
+        const starMesh = new THREE.Mesh(starGeometry, starMaterial);
+        scene.add(starMesh);
+
+        // Star Glow (PointLight)
+        const starLight = new THREE.PointLight(0xffaa00, 1.5, 300);
+        scene.add(starLight);
+        // Ambient Light
+        scene.add(new THREE.AmbientLight(0x333333));
+
+        // Planet
+        const planetGeometry = new THREE.SphereGeometry(1, 32, 32);
+        
+        // Create Earth-like texture programmatically
+        function createEarthTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            // Ocean Base
+            ctx.fillStyle = '#1e4d8c'; 
+            ctx.fillRect(0, 0, 512, 512);
+            // Green Landmasses (Random blobs)
+            ctx.fillStyle = '#4caf50';
+            for(let i = 0; i < 25; i++) {
+                const x = Math.random() * 512;
+                const y = Math.random() * 512;
+                const r = Math.random() * 60 + 20;
+                ctx.beginPath();
+                ctx.arc(x, y, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        const planetMaterial = new THREE.MeshPhongMaterial({ 
+            map: createEarthTexture(),
+            specular: 0x111111,
+            shininess: 10
+        });
+        const planetMesh = new THREE.Mesh(planetGeometry, planetMaterial);
+        scene.add(planetMesh);
+
+        // Trail Line
+        const trailMaterial = new THREE.LineBasicMaterial({ color: 0xff8888, transparent: true, opacity: 0.8 });
+        const trailGeometry = new THREE.BufferGeometry();
+        // Pre-allocate buffer
+        const trailPositions = new Float32Array(config.trailLength * 3);
+        trailGeometry.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+        const trailLine = new THREE.Line(trailGeometry, trailMaterial);
+        scene.add(trailLine);
+
+        // Starfield Background
+        const starsGeo = new THREE.BufferGeometry();
+        const starsCount = 2000;
+        const starPosArray = new Float32Array(starsCount * 3);
+        for(let i=0; i<starsCount*3; i++) {
+            starPosArray[i] = (Math.random() - 0.5) * 400; // Spread stars out
+        }
+        starsGeo.setAttribute('position', new THREE.BufferAttribute(starPosArray, 3));
+        const starsMat = new THREE.PointsMaterial({color: 0xffffff, size: 0.5, transparent: true, opacity: 0.8});
+        const starField = new THREE.Points(starsGeo, starsMat);
+        scene.add(starField);
+
+        // Grid Helper (Visual Reference)
+        const gridHelper = new THREE.GridHelper(200, 50, 0x333333, 0x111111);
+        gridHelper.position.y = -5; // Lower it slightly
+        scene.add(gridHelper);
+
+        // --- 4. PHYSICS ENGINE ---
+
+        function initOrbit() {
+            const speed = parseFloat(ui.speed.value);
+            const angleDeg = parseFloat(ui.angle.value);
+            const mass = parseFloat(ui.mass.value);
+
+            // Convert angle to radians (0 is away from star, 90 is tangential)
+            // We launch from (20, 0, 0).
+            // A 90 degree launch means velocity is along Z axis.
+            const angleRad = angleDeg * (Math.PI / 180);
+
+            state.starMass = mass;
+            state.planet.pos.set(20, 0, 0); // Always start at fixed distance X=20
+            
+            // Calculate velocity components
+            // X velocity (radial inward/outward)
+            const vx = Math.cos(angleRad) * speed; 
+            // Z velocity (tangential)
+            const vz = Math.sin(angleRad) * speed;
+
+            state.planet.vel.set(vx, 0, vz);
+
+            // Reset Trail
+            state.trail = [];
+            for (let i = 0; i < config.trailLength; i++) {
+                state.trail.push(state.planet.pos.clone());
+            }
+            updateTrailVisuals();
+
+            // Update planet mesh
+            planetMesh.position.copy(state.planet.pos);
+        }
+
+        function updatePhysics(dt) {
+            // F = G * M1 * M2 / r^2
+            // a = F / M2 = G * M1 / r^2
+            
+            const rVector = state.planet.pos.clone().sub(starMesh.position); // Vector from Star to Planet
+            const rSq = rVector.lengthSq();
+            const r = Math.sqrt(rSq);
+
+            // Gravity limits to prevent singularity/flinging to infinity too fast
+            if (r < 2) {
+                // Collision with star
+                state.isRunning = false;
+                alert("Planet crashed into the star!");
+                return;
+            }
+
+            const forceDir = rVector.normalize().negate(); // Direction towards star
+            const forceMag = (config.G * state.starMass) / rSq;
+            
+            const acceleration = forceDir.multiplyScalar(forceMag);
+
+            // Simple Euler integration
+            // Update Velocity
+            state.planet.vel.add(acceleration.multiplyScalar(dt));
+            
+            // Update Position
+            state.planet.pos.add(state.planet.vel.clone().multiplyScalar(dt));
+
+            // Update Mesh
+            planetMesh.position.copy(state.planet.pos);
+            planetMesh.rotation.y += 2 * dt; // Self rotation
+            
+            // Update Stats
+            ui.statDist.innerText = r.toFixed(2);
+            ui.statVel.innerText = state.planet.vel.length().toFixed(2);
+        }
+
+        function updateTrailVisuals() {
+            // Shift trail logic: Add current pos to start, remove from end if too long
+            // But for performance with BufferGeometry, we just cycle data or simple unshift
+            // Since we need a continuous line, let's just manage the array in JS and map to buffer
+            
+            // Add current position to history
+            state.trail.unshift(state.planet.pos.clone());
+            if (state.trail.length > config.trailLength) {
+                state.trail.pop();
+            }
+
+            // Update geometry attributes
+            const positions = trailLine.geometry.attributes.position.array;
+            for (let i = 0; i < state.trail.length; i++) {
+                positions[i * 3] = state.trail[i].x;
+                positions[i * 3 + 1] = state.trail[i].y;
+                positions[i * 3 + 2] = state.trail[i].z;
+            }
+            
+            // If trail is shorter than buffer, collapse remaining points to last known point
+            // to avoid artifacts connecting to (0,0,0)
+            if (state.trail.length > 0) {
+                const lastP = state.trail[state.trail.length - 1];
+                for (let i = state.trail.length; i < config.trailLength; i++) {
+                    positions[i * 3] = lastP.x;
+                    positions[i * 3 + 1] = lastP.y;
+                    positions[i * 3 + 2] = lastP.z;
+                }
+            }
+
+            trailLine.geometry.attributes.position.needsUpdate = true;
+        }
+
+
+        // --- 5. CUSTOM CAMERA CONTROLS (Manual Implementation) ---
+        // Replacing external OrbitControls to ensure single-file reliability
+        const camState = {
+            r: 50,
+            theta: Math.PI / 4, // Azimuth
+            phi: Math.PI / 4,   // Elevation
+            target: new THREE.Vector3(0, 0, 0),
+            isDragging: false,
+            lastMouse: { x: 0, y: 0 }
+        };
+
+        function updateCamera() {
+            // Clamp Phi to avoid flipping
+            camState.phi = Math.max(0.1, Math.min(Math.PI - 0.1, camState.phi));
+            // Clamp Radius
+            camState.r = Math.max(5, Math.min(200, camState.r));
+
+            // Spherical to Cartesian
+            const x = camState.r * Math.sin(camState.phi) * Math.sin(camState.theta);
+            const y = camState.r * Math.cos(camState.phi);
+            const z = camState.r * Math.sin(camState.phi) * Math.cos(camState.theta);
+
+            camera.position.set(x, y, z);
+            camera.lookAt(camState.target);
+        }
+
+        // Mouse Events
+        const canvas = renderer.domElement;
+        
+        canvas.addEventListener('mousedown', (e) => {
+            camState.isDragging = true;
+            camState.lastMouse.x = e.clientX;
+            camState.lastMouse.y = e.clientY;
+            ui.instructions.style.opacity = '0'; // Hide instructions on interaction
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!camState.isDragging) return;
+
+            const deltaX = e.clientX - camState.lastMouse.x;
+            const deltaY = e.clientY - camState.lastMouse.y;
+
+            camState.lastMouse.x = e.clientX;
+            camState.lastMouse.y = e.clientY;
+
+            // Sensitivity
+            const speed = 0.005;
+            
+            camState.theta -= deltaX * speed;
+            camState.phi -= deltaY * speed;
+
+            updateCamera();
+        });
+
+        window.addEventListener('mouseup', () => {
+            camState.isDragging = false;
+        });
+
+        canvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const zoomSpeed = 0.05;
+            camState.r += e.deltaY * zoomSpeed;
+            updateCamera();
+        }, { passive: false });
+
+
+        // --- 6. UI EVENT LISTENERS ---
+        ui.speed.addEventListener('input', (e) => {
+            ui.valSpeed.innerText = parseFloat(e.target.value).toFixed(1);
+        });
+        ui.angle.addEventListener('input', (e) => {
+            ui.valAngle.innerText = e.target.value + "°";
+        });
+        ui.mass.addEventListener('input', (e) => {
+            ui.valMass.innerText = e.target.value;
+        });
+
+        ui.btnReset.addEventListener('click', () => {
+            state.isRunning = true;
+            ui.btnPause.innerText = "Pause";
+            initOrbit();
+        });
+
+        ui.btnPause.addEventListener('click', () => {
+            state.isRunning = !state.isRunning;
+            ui.btnPause.innerText = state.isRunning ? "Pause" : "Resume";
+        });
+
+        // Window Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // --- 7. MAIN LOOP ---
+        const clock = new THREE.Clock();
+        
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // Physics Step (Time delta capped to avoid huge jumps if tab inactive)
+            let dt = Math.min(clock.getDelta(), 0.1); 
+
+            if (state.isRunning) {
+                // Run multiple sub-steps for better stability if needed, 
+                // but single step is fine for visual demo
+                updatePhysics(dt);
+                updateTrailVisuals();
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Initialize
+        updateCamera();
+        initOrbit();
+        animate();
+
+    </script>
+</body>
+</html>
